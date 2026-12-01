@@ -43,6 +43,7 @@ export function Column({
 
   return (
     <section
+      data-column={id}
       onDragOver={(e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";

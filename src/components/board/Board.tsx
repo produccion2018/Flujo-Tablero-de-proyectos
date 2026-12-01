@@ -10,6 +10,7 @@ import { TaskModal, type TaskDraft } from "./TaskModal";
 import { useTasks } from "@/hooks/useTasks";
 import { useTheme } from "@/hooks/useTheme";
 import { COLUMNS, type ColumnId, type Task } from "@/lib/tasks";
+import { isTour, startTour, type TourCursor, type TourStep } from "@/lib/tour-cursor";
 
 export function Board() {
   const { tasks, createTask, updateTask, deleteTask, moveTask } = useTasks();
@@ -63,58 +64,74 @@ export function Board() {
   };
 
   /* ───────── Recorrido automático (?tour=1, lo usa el portfolio) ─────────
-     Mueve tarjetas entre columnas, filtra por prioridad y cambia el tema.
+     Un cursor fantasma arrastra tarjetas entre columnas, busca, filtra por
+     prioridad, abre el formulario de nueva tarea y cambia el tema.
      Si el usuario hace clic o scroll se pausa y retoma tras unos segundos. */
   const [touring, setTouring] = useState(false);
   const tourState = useRef({ tasks, moved: [] as { id: string; from: ColumnId }[] });
   tourState.current.tasks = tasks;
   useEffect(() => {
-    if (!new URLSearchParams(window.location.search).has("tour")) return;
+    if (!isTour()) return;
     setTouring(true);
     const flash = (id: string) => {
       setDroppedId(id);
       window.setTimeout(() => setDroppedId(null), 600);
     };
-    const move = (from: ColumnId, to: ColumnId) => {
-      const t = tourState.current.tasks.find((x) => x.status === from);
-      if (!t) return;
-      tourState.current.moved.push({ id: t.id, from });
-      moveTask(t.id, to);
-      flash(t.id);
+    const drag = async (c: TourCursor, from: ColumnId, to: ColumnId) => {
+      const card = document.querySelector<HTMLElement>(`[data-column="${from}"] article`);
+      const t = tourState.current.tasks.find(
+        (x) => x.status === from && card?.textContent?.includes(x.title),
+      );
+      if (!card || !t) return;
+      await c.drag(card, `[data-column="${to}"]`, () => {
+        tourState.current.moved.push({ id: t.id, from });
+        moveTask(t.id, to);
+        flash(t.id);
+      });
     };
     const restore = () => {
       tourState.current.moved.reverse().forEach(({ id, from }) => moveTask(id, from));
       tourState.current.moved = [];
     };
-    const steps = [
-      () => move("todo", "doing"),
-      () => move("doing", "done"),
-      () => setPriority("alta"),
-      () => setPriority("all"),
-      () => toggle(),
-      () => move("todo", "doing"),
-      () => toggle(),
-      () => restore(),
+    const search = 'input[aria-label="Buscar tareas"]';
+    const steps: TourStep[] = [
+      (c) => drag(c, "todo", "doing"),
+      (c) => drag(c, "doing", "done"),
+      async (c) => {
+        await c.type(search, "landing");
+        await c.wait(1600);
+        c.clear(search);
+      },
+      async (c) => {
+        await c.point('[aria-label="Filtrar por prioridad"]', 500);
+        setPriority("alta");
+        await c.wait(1800);
+        setPriority("all");
+      },
+      async (c) => {
+        await c.click('[aria-label="Cambiar entre modo claro y oscuro"]');
+        await c.wait(900);
+        await drag(c, "todo", "doing");
+      },
+      async (c) => {
+        const add = [...document.querySelectorAll<HTMLButtonElement>("header button")].find((b) =>
+          b.textContent?.includes("Agregar tarea"),
+        );
+        await c.click(add);
+        await c.wait(600);
+        await c.type('[role="dialog"] input', "Preparar demo para el cliente");
+        await c.wait(1400);
+        setModalOpen(false);
+      },
+      async (c) => {
+        await c.click('[aria-label="Cambiar entre modo claro y oscuro"]');
+        await c.wait(600);
+        restore();
+      },
     ];
-    let i = 0;
-    let paused = false;
-    let idle = 0;
-    const onUser = () => {
-      paused = true;
-      window.clearTimeout(idle);
-      idle = window.setTimeout(() => (paused = false), 9000);
-    };
-    const evs = ["wheel", "touchstart", "mousedown", "keydown"] as const;
-    evs.forEach((e) => window.addEventListener(e, onUser, { passive: true }));
-    const id = window.setInterval(() => {
-      if (paused) return;
-      steps[i % steps.length]?.();
-      i++;
-    }, 2600);
+    const stop = startTour(steps, { gap: 1000, startDelay: 2000 });
     return () => {
-      window.clearInterval(id);
-      window.clearTimeout(idle);
-      evs.forEach((e) => window.removeEventListener(e, onUser));
+      stop();
       restore();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
